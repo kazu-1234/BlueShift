@@ -679,6 +679,9 @@ namespace App1.Views
             {
                 ApplySliderValueToPattern(slider, pattern, (int)slider.Value);
                 _state?.PersistPatterns();
+                // ホイールはプレビューしないので、ここで今の設定へなめらかに遷移させる。
+                // 呼ばないと画面は変わらず、のちに見張り処理の強制適用で一瞬で変わってしまう。
+                _state?.RefreshGamma?.Invoke();
             }
 
             DispatcherQueue.TryEnqueue(() => _wheelAdjustingSliders.Remove(slider));

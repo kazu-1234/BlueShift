@@ -1,4 +1,4 @@
-// v1.4.1
+// v1.4.2
 
 using Microsoft.UI.Xaml;
 using System;
@@ -86,6 +86,9 @@ namespace App1
             };
 
             _gammaTransition.ResetToOff(applyToDisplay: true);
+            // 起動時は Off から今の設定へなめらかに遷移させる。先に遷移を始めておくと、
+            // 直後の BeginStartupPeriod による強制適用は遷移中として目標合わせだけになる（ApplyGamma 参照）。
+            ApplyCurrentGamma();
             ResumeCoordinator?.BeginStartupPeriod();
             ScheduleNextGammaCheck();
         }
@@ -145,6 +148,10 @@ namespace App1
         {
             try
             {
+                // 遷移中は毎フレーム適用し直しているので、ここで強制適用して最終値へ飛ばさない
+                if (_gammaTransition.IsAnimating)
+                    return;
+
                 if (!TryGetExpectedGammaSettings(out var expected))
                 {
                     if (!_settings.IsFilterEnabled || !_patterns.Any())
@@ -176,6 +183,10 @@ namespace App1
                 ApplyCurrentGamma(forceReapply: true);
                 return;
             }
+
+            // 遷移中は画面が途中の色なので「未適用」と誤判定される。遷移が毎フレーム適用するので任せる。
+            if (_gammaTransition.IsAnimating)
+                return;
 
             if (!TryGetExpectedGammaSettings(out var expected))
                 return;
@@ -270,7 +281,9 @@ namespace App1
 
         private void ApplyGamma(GammaSettings settings, bool forceReapply)
         {
-            if (forceReapply)
+            // 遷移中の強制適用は目標値へ瞬時に飛んでしまうので、遷移の目標を合わせるだけにする。
+            // 遷移は毎フレーム SetDeviceGammaRamp し直すため、OS にガンマを戻されても次のフレームで載る。
+            if (forceReapply && !_gammaTransition.IsAnimating)
                 _gammaTransition.ForceApply(settings);
             else
                 _gammaTransition.AnimateTo(settings);

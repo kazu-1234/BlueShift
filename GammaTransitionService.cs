@@ -81,6 +81,11 @@ namespace App1
             if (!_isAnimating && _appliedSettings.Equals(targetSettings))
                 return;
 
+            // 同じ目標へ遷移中なら何もしない。ページ表示や再適用で同じ目標が何度も来るたびに
+            // 開始時刻を取り直すと、遷移がいつまでも終わらず、のびて見えるため。
+            if (_isAnimating && _toSettings.Equals(targetSettings))
+                return;
+
             _fromSettings = _appliedSettings;
             _toSettings = targetSettings;
             _startTime = DateTime.UtcNow;
