@@ -1,4 +1,4 @@
-using Microsoft.UI.Xaml;
+using Microsoft.UI.Dispatching;
 using System;
 
 namespace App1
@@ -9,26 +9,47 @@ namespace App1
         private const int FrameIntervalMs = 16;
         private static readonly TimeSpan DefaultDuration = TimeSpan.FromMilliseconds(2500);
 
-        private readonly DispatcherTimer _timer;
+        /// <summary>
+        /// 遷移の予定時間をこれ以上過ぎても終わらない遷移は「止まっている」とみなす猶予。
+        /// 遷移中は再適用（強制適用）を控えるため、遷移が止まったままだと色が永久に載らなくなる。それを防ぐ保険。
+        /// </summary>
+        private static readonly TimeSpan StallGrace = TimeSpan.FromSeconds(2);
+
+        // Microsoft.UI.Xaml.DispatcherTimer ではなく DispatcherQueueTimer を使う。
+        // XAML の DispatcherTimer は窓（XAML）を一度も作っていないと Tick が来ないため、
+        // --background（ログオン時の自動起動）では遷移が始まったまま進まず、色が変わらなかった。
+        // DispatcherQueueTimer は UI スレッドの DispatcherQueue だけで動くので、窓が無くても Tick が来る。
+        private readonly DispatcherQueueTimer _timer;
         private GammaSettings _fromSettings;
         private GammaSettings _toSettings;
         private DateTime _startTime;
         private TimeSpan _duration;
         private GammaSettings _appliedSettings;
         private bool _isAnimating;
+        // 遷移を始めてからまだ 1 フレームも描いていないなら true。最初のフレームで開始時刻を取り直す。
+        private bool _waitingFirstFrame;
+        // 遷移の途中で目標が変わった（スライダーのドラッグなど）なら true。出だしから動く ease-out で追従する。
+        private bool _isRetarget;
 
+        /// <summary>UI スレッド（DispatcherQueue のあるスレッド）で生成すること。</summary>
         public GammaTransitionService()
         {
-            _timer = new DispatcherTimer
-            {
-                Interval = TimeSpan.FromMilliseconds(FrameIntervalMs)
-            };
+            var dispatcher = DispatcherQueue.GetForCurrentThread()
+                ?? throw new InvalidOperationException("GammaTransitionService must be created on a DispatcherQueue thread.");
+            _timer = dispatcher.CreateTimer();
+            _timer.Interval = TimeSpan.FromMilliseconds(FrameIntervalMs);
+            _timer.IsRepeating = true;
             _timer.Tick += Timer_Tick;
         }
 
         public GammaSettings AppliedSettings => _appliedSettings;
 
-        public bool IsAnimating => _isAnimating;
+        /// <summary>
+        /// 遷移中なら true。ただし予定時間＋猶予を過ぎても終わらない遷移は止まっているとみなして false を返し、
+        /// 呼び出し側の強制適用（ForceApply）で正しい色へ戻せるようにする。
+        /// </summary>
+        public bool IsAnimating =>
+            _isAnimating && DateTime.UtcNow - _startTime < _duration + StallGrace;
 
         /// <summary>既定の遷移時間（起動・スケジュール切替で共有）。</summary>
         public static TimeSpan DefaultAnimationDuration => DefaultDuration;
@@ -86,11 +107,14 @@ namespace App1
             if (_isAnimating && _toSettings.Equals(targetSettings))
                 return;
 
+            // 遷移の途中で目標が変わったかを覚えておく（Timer_Tick のカーブの選び分けに使う）
+            _isRetarget = _isAnimating;
             _fromSettings = _appliedSettings;
             _toSettings = targetSettings;
             _startTime = DateTime.UtcNow;
             _duration = duration ?? DefaultDuration;
             _isAnimating = true;
+            _waitingFirstFrame = true;
             _timer.Start();
         }
 
@@ -101,12 +125,25 @@ namespace App1
 
         private void Timer_Tick(object? sender, object e)
         {
+            // 起動直後など UI スレッドが忙しいと最初のフレームが遅れ、その遅れの分だけ 1 フレーム目で
+            // 色が大きく跳ぶ。最初のフレームを遷移の開始とみなして、0 から少しずつ進める。
+            if (_waitingFirstFrame)
+            {
+                _waitingFirstFrame = false;
+                _startTime = DateTime.UtcNow;
+            }
+
             var elapsed = DateTime.UtcNow - _startTime;
             double progress = _duration.TotalMilliseconds <= 0
                 ? 1.0
                 : Math.Min(1.0, elapsed.TotalMilliseconds / _duration.TotalMilliseconds);
 
-            progress = progress * progress * (3.0 - 2.0 * progress);
+            // 通常は smoothstep（ゆっくり始まりゆっくり終わる）。ただし smoothstep は出だしの傾きが 0 なので、
+            // ドラッグのように目標が次々に変わってそのたびにやり直すと、ほとんど進まず色が追いつかない。
+            // 途中で目標が変わったときは ease-out（1-(1-t)^3。出だしから動き、減速して止まる）にして、今の色から追従させる。
+            progress = _isRetarget
+                ? 1.0 - Math.Pow(1.0 - progress, 3)
+                : progress * progress * (3.0 - 2.0 * progress);
 
             var current = new GammaSettings
             {

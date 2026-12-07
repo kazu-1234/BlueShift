@@ -1,5 +1,6 @@
-// v1.4.2
+// v1.4.3
 
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using System;
 using System.Collections.ObjectModel;
@@ -20,7 +21,9 @@ namespace App1
         private readonly ObservableCollection<Pattern> _patterns;
         private readonly AppState _appState;
         private readonly GammaTransitionService _gammaTransition = new();
-        private readonly DispatcherTimer _gammaScheduleTimer = new();
+        // 次のスケジュール切替（例: 07:00 / 18:00）で色を変えるタイマー。XAML の DispatcherTimer は
+        // 窓を作っていない --background 起動では Tick が来ないので、DispatcherQueueTimer を使う（GammaTransitionService と同じ理由）。
+        private readonly DispatcherQueueTimer _gammaScheduleTimer = DispatcherQueue.GetForCurrentThread().CreateTimer();
 
         private bool _gammaInitialized;
         private bool _gammaPreviewActive;
@@ -61,7 +64,8 @@ namespace App1
             _appState.PreviewGamma = settings =>
             {
                 _gammaPreviewActive = true;
-                _gammaTransition.ApplyImmediate(settings);
+                // スライダーで強さ・色温度を変えるときも、一瞬で変えずになめらかに遷移させる
+                _gammaTransition.AnimateTo(settings);
             };
             _appState.RefreshGamma = () =>
             {
@@ -167,7 +171,7 @@ namespace App1
             }
         }
 
-        /// <summary>スリープ復帰後などにスケジュール用 DispatcherTimer を起こす。</summary>
+        /// <summary>スリープ復帰後などにスケジュール用タイマーを起こす。</summary>
         private void RestartGammaTimers()
         {
             ScheduleNextGammaCheck();
