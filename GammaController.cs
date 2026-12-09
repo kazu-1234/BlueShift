@@ -104,14 +104,53 @@ namespace App1
             bool shouldApply = settings.Intensity > 0
                 || settings.ColorTemperatureKelvin < GammaSettings.DefaultColorTemperatureKelvin;
 
-            if (!TryGetCurrentRamp(out var actual))
+            var ramps = GetCurrentRamps();
+            if (ramps.Count == 0)
                 return false;
 
+            // モニターが複数あるときは、全部に載っていて初めて「適用済み」とみなす
             if (!shouldApply)
-                return IsNearIdentity(actual);
+                return ramps.TrueForAll(IsNearIdentity);
 
             var expected = CreateFilteredRamp(settings);
-            return RampsAreSimilar(expected, actual);
+            return ramps.TrueForAll(actual => RampsAreSimilar(expected, actual));
+        }
+
+        /// <summary>
+        /// 各モニターの今のガンマランプを読む。読めたモニターが無いときだけ画面全体の DC で読む。
+        /// 画面全体の DC（GetDC(NULL)）はモニターが 2 台以上だと GetDeviceGammaRamp が失敗する環境があり、
+        /// それだけに頼ると「載っていない」と誤判定して、同じガンマを何度も強制適用し続けていた。
+        /// </summary>
+        private static List<RAMP> GetCurrentRamps()
+        {
+            var ramps = new List<RAMP>();
+            foreach (string device in GetDisplayDeviceNames())
+            {
+                if (TryGetDeviceRamp(device, out var ramp))
+                    ramps.Add(ramp);
+            }
+
+            if (ramps.Count == 0 && TryGetCurrentRamp(out var screenRamp))
+                ramps.Add(screenRamp);
+
+            return ramps;
+        }
+
+        private static bool TryGetDeviceRamp(string device, out RAMP ramp)
+        {
+            ramp = CreateEmptyRamp();
+            IntPtr dc = CreateDeviceDC(device);
+            if (dc == IntPtr.Zero)
+                return false;
+
+            try
+            {
+                return GetDeviceGammaRamp(dc, ref ramp);
+            }
+            finally
+            {
+                DeleteDC(dc);
+            }
         }
 
         private static bool TryGetCurrentRamp(out RAMP ramp)
@@ -240,7 +279,8 @@ namespace App1
             return false;
         }
 
-        private static bool TryApplyRampToDisplays(RAMP ramp)
+        /// <summary>接続中のモニターのデバイス名（\\.\DISPLAY1 など）を列挙する。</summary>
+        private static List<string> GetDisplayDeviceNames()
         {
             var devices = new List<string>();
             MonitorEnumProc proc = (hMonitor, _, _, _) =>
@@ -256,13 +296,23 @@ namespace App1
 
             EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, proc, IntPtr.Zero);
             GC.KeepAlive(proc);
+            return devices;
+        }
 
+        private static bool TryApplyRampToDisplays(RAMP ramp)
+        {
             bool anyVerified = false;
-            foreach (string device in devices)
+            foreach (string device in GetDisplayDeviceNames())
             {
                 if (TryApplyRampToDevice(device, ramp))
                     anyVerified = true;
             }
+
+            // モニターごとに書けたなら、画面全体の DC へは書かない。同じモニターの LUT（ガンマ表）を
+            // 1 回の適用で 2 度書き換えることになり、ドライバによっては画面のちらつきの元になるため。
+            // どのモニターにも書けなかったときだけ、従来どおり画面全体の DC で試す。
+            if (anyVerified)
+                return true;
 
             IntPtr screenDc = GetDC(IntPtr.Zero);
             if (screenDc != IntPtr.Zero)
@@ -281,11 +331,18 @@ namespace App1
             return anyVerified;
         }
 
-        private static bool TryApplyRampToDevice(string device, RAMP ramp)
+        /// <summary>モニター 1 台分の DC を作る（呼び出し側で DeleteDC すること）。失敗時は IntPtr.Zero。</summary>
+        private static IntPtr CreateDeviceDC(string device)
         {
             IntPtr dc = CreateDC(device, device, null, IntPtr.Zero);
             if (dc == IntPtr.Zero)
                 dc = CreateDC("DISPLAY", device, null, IntPtr.Zero);
+            return dc;
+        }
+
+        private static bool TryApplyRampToDevice(string device, RAMP ramp)
+        {
+            IntPtr dc = CreateDeviceDC(device);
             if (dc == IntPtr.Zero)
                 return false;
 

@@ -30,6 +30,11 @@ namespace App1
         private bool _waitingFirstFrame;
         // 遷移の途中で目標が変わった（スライダーのドラッグなど）なら true。出だしから動く ease-out で追従する。
         private bool _isRetarget;
+        // 遷移のフレームで最後に画面へ書き込めた設定（未書き込み・失敗なら null）。
+        // 遷移の出だしと終わりは進み方がゆるやかで、整数に丸めた値が何フレームも同じになる。
+        // 同じ値を毎フレーム SetDeviceGammaRamp し直すと、ログオン直後などにドライバ側で画面がちらつく元になるので、
+        // 値が変わったフレームだけ書き込む。
+        private GammaSettings? _lastWrittenSettings;
 
         /// <summary>UI スレッド（DispatcherQueue のあるスレッド）で生成すること。</summary>
         public GammaTransitionService()
@@ -60,7 +65,14 @@ namespace App1
             StopAnimation();
             var clamped = settings.Clamp();
             if (ApplySettings(clamped))
+            {
                 _appliedSettings = clamped;
+                _lastWrittenSettings = clamped;
+            }
+            else
+            {
+                _lastWrittenSettings = null;
+            }
         }
 
         /// <summary>OS によるガンマリセット後など、同一設定でも再適用する。</summary>
@@ -70,9 +82,13 @@ namespace App1
             StopAnimation();
             var clamped = settings.Clamp();
             if (!ApplySettings(clamped))
+            {
+                _lastWrittenSettings = null;
                 return false;
+            }
 
             _appliedSettings = clamped;
+            _lastWrittenSettings = clamped;
             return true;
         }
 
@@ -81,8 +97,22 @@ namespace App1
         {
             StopAnimation();
             _appliedSettings = GammaSettings.Off;
-            if (applyToDisplay)
-                GammaController.ResetGamma();
+            if (!applyToDisplay)
+            {
+                // 画面に書いていないので「何が載っているか不明」として、次のフレームで必ず書く
+                _lastWrittenSettings = null;
+                return;
+            }
+
+            // 起動直後は画面がもともと恒等のことが多い。そのときは書き込みを省き、
+            // ログオン直後のドライバへ余計な SetDeviceGammaRamp を送らない（書かなくても見た目は同じ）。
+            if (GammaController.IsLikelyApplied(GammaSettings.Off))
+            {
+                _lastWrittenSettings = GammaSettings.Off;
+                return;
+            }
+
+            _lastWrittenSettings = GammaController.ResetGamma() ? GammaSettings.Off : null;
         }
 
         /// <summary>指定強度のみへ遷移する（色温度は中立）。</summary>
@@ -155,8 +185,10 @@ namespace App1
             };
 
             var clamped = current.Clamp();
-            // アニメ中は論理進捗を保持し、GDI 失敗時は次フレームで再試行する
-            ApplySettings(clamped);
+            // アニメ中は論理進捗を保持し、GDI 失敗時は次フレームで再試行する（失敗したら null に戻して必ず書き直す）。
+            // 前のフレームと同じ値なら書き込まない（_lastWrittenSettings の説明を参照）。
+            if (!_lastWrittenSettings.HasValue || !_lastWrittenSettings.Value.Equals(clamped))
+                _lastWrittenSettings = ApplySettings(clamped) ? clamped : null;
             _appliedSettings = clamped;
 
             if (progress >= 1.0)

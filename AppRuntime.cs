@@ -1,4 +1,4 @@
-// v1.4.3
+// v1.4.4
 
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -152,7 +152,7 @@ namespace App1
         {
             try
             {
-                // 遷移中は毎フレーム適用し直しているので、ここで強制適用して最終値へ飛ばさない
+                // 遷移中は値が変わるフレームごとに適用し直しているので、ここで強制適用して最終値へ飛ばさない
                 if (_gammaTransition.IsAnimating)
                     return;
 
@@ -188,7 +188,7 @@ namespace App1
                 return;
             }
 
-            // 遷移中は画面が途中の色なので「未適用」と誤判定される。遷移が毎フレーム適用するので任せる。
+            // 遷移中は画面が途中の色なので「未適用」と誤判定される。遷移が値の変わるフレームごとに適用するので任せる。
             if (_gammaTransition.IsAnimating)
                 return;
 
@@ -286,7 +286,7 @@ namespace App1
         private void ApplyGamma(GammaSettings settings, bool forceReapply)
         {
             // 遷移中の強制適用は目標値へ瞬時に飛んでしまうので、遷移の目標を合わせるだけにする。
-            // 遷移は毎フレーム SetDeviceGammaRamp し直すため、OS にガンマを戻されても次のフレームで載る。
+            // 遷移は値が変わるフレームごとに SetDeviceGammaRamp し直すため、OS にガンマを戻されても次に値が変わるフレームで載る（遷移後は見張り処理が戻す）。
             if (forceReapply && !_gammaTransition.IsAnimating)
                 _gammaTransition.ForceApply(settings);
             else
