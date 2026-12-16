@@ -67,9 +67,69 @@ namespace App1
             public ushort[] Blue;
         }
 
-        /// <summary>強制終了後も残りうるガンマ補正を標準の線形ランプへ戻す。</summary>
+        // 色のかけ方を一度だけ決める。拡大鏡 API が使えればそれ（点滅しない）、使えなければガンマ。
+        private static readonly object BackendGate = new();
+        private static bool _backendChosen;
+        private static bool _useColorEffect;
+        // カラーエフェクトの設定が一度でも成功したら true。一度も成功しないうちに失敗したら、この環境では
+        // 拡大鏡 API が使えない（リモートデスクトップ・WOW64 など）とみなしてガンマ方式へ切り替える。
+        private static bool _colorEffectSucceeded;
+
+        /// <summary>拡大鏡 API のカラーエフェクトで色をかけるなら true（初回に初期化を試す）。</summary>
+        private static bool UseColorEffect()
+        {
+            lock (BackendGate)
+            {
+                if (_backendChosen)
+                    return _useColorEffect;
+
+                _backendChosen = true;
+                _useColorEffect = ColorEffectController.TryInitialize();
+                if (_useColorEffect)
+                {
+                    // 前の版（ガンマ方式）の色が残っていると、カラーエフェクトと重なって二重にかかる。
+                    // 一度だけ恒等に戻す。すでに恒等なら書かない（TrySetAndVerify）ので点滅しない。
+                    ApplyRamp(CreateIdentityRamp());
+                }
+
+                return _useColorEffect;
+            }
+        }
+
+        /// <summary>
+        /// カラーエフェクトで倍率をかける。今と同じ行列なら書かない（見張り処理が同じ色を何度も書き直すため）。
+        /// 一度も成功しないまま失敗したら、ガンマ方式へ切り替えて fallbackRamp を書く。
+        /// </summary>
+        private static bool ApplyColorEffect(double red, double green, double blue, Func<RAMP> fallbackRamp)
+        {
+            if (ColorEffectController.IsApplied(red, green, blue))
+                return true;
+
+            if (ColorEffectController.TrySet(red, green, blue))
+            {
+                _colorEffectSucceeded = true;
+                return true;
+            }
+
+            lock (BackendGate)
+            {
+                // 一度は成功しているなら一時的な失敗（UI スレッド以外からの呼び出しなど）とみなし、方式は変えない。
+                // ここでガンマへ切り替えると、残っているカラーエフェクトとガンマが二重にかかるおそれがある。
+                if (_colorEffectSucceeded)
+                    return false;
+
+                _useColorEffect = false;
+            }
+
+            return ApplyRamp(fallbackRamp());
+        }
+
+        /// <summary>色の補正を外す（拡大鏡方式なら倍率 1、ガンマ方式なら標準の線形ランプ）。</summary>
         public static bool ResetGamma()
         {
+            if (UseColorEffect())
+                return ApplyColorEffect(1, 1, 1, CreateIdentityRamp);
+
             return ApplyRamp(CreateIdentityRamp());
         }
 
@@ -93,13 +153,25 @@ namespace App1
             if (!hasIntensity && !hasTemperatureShift)
                 return ResetGamma();
 
+            if (UseColorEffect())
+            {
+                var (red, green, blue) = GetChannelFactors(settings);
+                return ApplyColorEffect(red, green, blue, () => CreateFilteredRamp(settings));
+            }
+
             return ApplyRamp(CreateFilteredRamp(settings));
         }
 
-        /// <summary>OS や他アプリによりガンマが戻されていないかを概算で判定する。</summary>
+        /// <summary>OS や他アプリにより色が戻されていないかを概算で判定する。</summary>
         public static bool IsLikelyApplied(GammaSettings settings)
         {
             settings = settings.Clamp();
+
+            if (UseColorEffect())
+            {
+                var (red, green, blue) = GetChannelFactors(settings);
+                return ColorEffectController.IsApplied(red, green, blue);
+            }
 
             bool shouldApply = settings.Intensity > 0
                 || settings.ColorTemperatureKelvin < GammaSettings.DefaultColorTemperatureKelvin;
@@ -252,6 +324,30 @@ namespace App1
             }
 
             return ramp;
+        }
+
+        /// <summary>
+        /// 設定から赤・緑・青の倍率（0〜1）を求める。CreateFilteredRamp と同じ式で、ランプの各段にかける倍率そのもの。
+        /// 色温度は 6500K 以下なので倍率は 1 を超えないが、念のため最大が 1 を超えたら全体を縮めてチャンネル比を保つ。
+        /// </summary>
+        private static (double Red, double Green, double Blue) GetChannelFactors(GammaSettings settings)
+        {
+            var (tempRed, tempGreen, tempBlue) =
+                ColorTemperatureHelper.GetMultipliersRelativeToDefault(settings.ColorTemperatureKelvin);
+
+            double red = tempRed;
+            double green = (1.0 - settings.Intensity / 100.0 * 0.2) * tempGreen;
+            double blue = (1.0 - settings.Intensity / 100.0 * 0.8) * tempBlue;
+
+            double peak = Math.Max(red, Math.Max(green, blue));
+            if (peak > 1.0)
+            {
+                red /= peak;
+                green /= peak;
+                blue /= peak;
+            }
+
+            return (Math.Clamp(red, 0, 1), Math.Clamp(green, 0, 1), Math.Clamp(blue, 0, 1));
         }
 
         private static RAMP CreateFilteredRamp(GammaSettings settings)
