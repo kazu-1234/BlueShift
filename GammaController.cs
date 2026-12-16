@@ -201,8 +201,33 @@ namespace App1
             return true;
         }
 
+        /// <summary>
+        /// 書き込みを省いてよいかの判定。256 段すべてを比べ、差がどれも許容幅以内なら「同じ」とみなす。
+        /// 「載っているか」の概算判定（RampsAreSimilar）より厳しくし、遷移の 1 段ぶんの小さな変化も取りこぼさない。
+        /// </summary>
+        private static bool RampsAreIdentical(RAMP expected, RAMP actual)
+        {
+            for (int i = 0; i < 256; i++)
+            {
+                if (Math.Abs(expected.Red[i] - actual.Red[i]) > SkipWriteTolerance)
+                    return false;
+                if (Math.Abs(expected.Green[i] - actual.Green[i]) > SkipWriteTolerance)
+                    return false;
+                if (Math.Abs(expected.Blue[i] - actual.Blue[i]) > SkipWriteTolerance)
+                    return false;
+            }
+
+            return true;
+        }
+
         private static readonly int[] SampleIndices = { 64, 128, 192, 255 };
         private const int RampTolerance = 80;
+
+        /// <summary>
+        /// 書き込みを省くときの 1 段あたりの許容差（0〜65535 のうち）。ドライバが読み戻しで端数を丸めても
+        /// 「違う」と誤判定しない程度の小ささ（16/65535 ≒ 0.02% で目には見えない）。
+        /// </summary>
+        private const int SkipWriteTolerance = 16;
 
         private static RAMP CreateEmptyRamp()
         {
@@ -358,6 +383,15 @@ namespace App1
 
         private static bool TrySetAndVerify(IntPtr dc, RAMP ramp)
         {
+            // 書く前に今のランプを読み、目標と同じなら書かない。
+            // SetDeviceGammaRamp は同じ値を書き直すだけでも、ドライバによっては画面が一瞬点滅する
+            // （この PC で目視確認）。起動直後や画面変更（ゲーム起動など）のあとの強制適用が、
+            // 同じ色を 2.5 秒ごとに書き直して点滅させていたので、本当に違うときだけ書く。
+            // OS やゲームに色を戻されたときは読んだ値が違うので、これまでどおり書き直される。
+            var current = CreateEmptyRamp();
+            if (GetDeviceGammaRamp(dc, ref current) && RampsAreIdentical(ramp, current))
+                return true;
+
             if (!SetDeviceGammaRamp(dc, ref ramp))
                 return false;
 

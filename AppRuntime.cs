@@ -1,4 +1,4 @@
-// v1.4.4
+// v1.4.5
 
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
