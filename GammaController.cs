@@ -10,7 +10,8 @@ namespace App1
         /// <summary>復帰直後などドライバ未準備時の短バックオフ再試行。</summary>
         private static readonly int[] ApplyRetryDelaysMs = { 0, 50, 150, 400 };
 
-        [DllImport("gdi32.dll")]
+        // SetLastError: 調査用の記録で、書き込みに失敗した理由（エラー番号）を残すため。
+        [DllImport("gdi32.dll", SetLastError = true)]
         private static extern bool SetDeviceGammaRamp(IntPtr hdc, ref RAMP lpRamp);
 
         [DllImport("gdi32.dll")]
@@ -67,7 +68,15 @@ namespace App1
             public ushort[] Blue;
         }
 
-        // 色のかけ方を一度だけ決める。拡大鏡 API が使えればそれ（点滅しない）、使えなければガンマ。
+        /// <summary>
+        /// 拡大鏡 API（全画面カラーエフェクト）で色をかけるか。false ならガンマ方式だけを使う。
+        /// v1.5.1 で false に戻した。カラーエフェクトは DWM の合成でかかるため、合成のあとに重ねる
+        /// ハードウェアカーソルには色がかからない（マウスカーソルだけ白いまま）。ガンマは最終出力の
+        /// 色の表（LUT）を書き換えるので、カーソルにもかかる（どちらも目視で確認）。
+        /// </summary>
+        private static readonly bool UseMagnifierColorEffect = false;
+
+        // 色のかけ方を一度だけ決める。UseMagnifierColorEffect が true で拡大鏡 API が使えればそれ、ほかはガンマ。
         private static readonly object BackendGate = new();
         private static bool _backendChosen;
         private static bool _useColorEffect;
@@ -84,7 +93,8 @@ namespace App1
                     return _useColorEffect;
 
                 _backendChosen = true;
-                _useColorEffect = ColorEffectController.TryInitialize();
+                // 拡大鏡方式を使わない設定なら初期化もしない（ガンマだけで動かす）。
+                _useColorEffect = UseMagnifierColorEffect && ColorEffectController.TryInitialize();
                 if (_useColorEffect)
                 {
                     // 前の版（ガンマ方式）の色が残っていると、カラーエフェクトと重なって二重にかかる。
@@ -440,7 +450,7 @@ namespace App1
             {
                 try
                 {
-                    if (TrySetAndVerify(screenDc, ramp))
+                    if (TrySetAndVerify(screenDc, ramp, "SCREEN"))
                         anyVerified = true;
                 }
                 finally
@@ -469,7 +479,7 @@ namespace App1
 
             try
             {
-                return TrySetAndVerify(dc, ramp);
+                return TrySetAndVerify(dc, ramp, device);
             }
             finally
             {
@@ -477,7 +487,11 @@ namespace App1
             }
         }
 
-        private static bool TrySetAndVerify(IntPtr dc, RAMP ramp)
+        // 調査用: モニターごとに、このアプリが最後に書いたランプ。次に書く前に読んだ値がこれと違えば、
+        // アプリ以外（OS・ドライバ・ゲーム）がガンマを変えていたことになる（点滅の原因の候補）。
+        private static readonly Dictionary<string, RAMP> LastWrittenRamps = new();
+
+        private static bool TrySetAndVerify(IntPtr dc, RAMP ramp, string device)
         {
             // 書く前に今のランプを読み、目標と同じなら書かない。
             // SetDeviceGammaRamp は同じ値を書き直すだけでも、ドライバによっては画面が一瞬点滅する
@@ -485,17 +499,58 @@ namespace App1
             // 同じ色を 2.5 秒ごとに書き直して点滅させていたので、本当に違うときだけ書く。
             // OS やゲームに色を戻されたときは読んだ値が違うので、これまでどおり書き直される。
             var current = CreateEmptyRamp();
-            if (GetDeviceGammaRamp(dc, ref current) && RampsAreIdentical(ramp, current))
+            bool readOk = GetDeviceGammaRamp(dc, ref current);
+            if (readOk && RampsAreIdentical(ramp, current))
                 return true;
 
+            LogExternalChange(device, readOk, current);
+
             if (!SetDeviceGammaRamp(dc, ref ramp))
+            {
+                GammaDiagnosticLog.Write($"write-fail {device} target={Describe(ramp)} err={Marshal.GetLastWin32Error()}");
                 return false;
+            }
+
+            lock (LastWrittenRamps)
+                LastWrittenRamps[device] = ramp;
 
             var actual = CreateEmptyRamp();
-            if (!GetDeviceGammaRamp(dc, ref actual))
+            bool verifyReadOk = GetDeviceGammaRamp(dc, ref actual);
+            GammaDiagnosticLog.Write(
+                $"write {device} from={(readOk ? Describe(current) : "read-fail")} to={Describe(ramp)} " +
+                $"readback={(verifyReadOk ? Describe(actual) : "read-fail")}");
+            if (!verifyReadOk)
                 return false;
 
             return RampsAreSimilar(ramp, actual);
+        }
+
+        /// <summary>
+        /// 調査用: 書く直前に読んだランプが、前回このアプリが書いたものと違っていたら記録する。
+        /// 前回書いていないモニター（起動直後）は比べられないので記録しない。
+        /// </summary>
+        private static void LogExternalChange(string device, bool readOk, RAMP current)
+        {
+            if (!GammaDiagnosticLog.Enabled)
+                return;
+
+            RAMP last;
+            lock (LastWrittenRamps)
+            {
+                if (!LastWrittenRamps.TryGetValue(device, out last))
+                    return;
+            }
+
+            if (!readOk)
+                GammaDiagnosticLog.Write($"external? {device} read-fail before write (last={Describe(last)})");
+            else if (!RampsAreIdentical(last, current))
+                GammaDiagnosticLog.Write($"external {device} last={Describe(last)} now={Describe(current)}");
+        }
+
+        /// <summary>調査用: ランプを短く表す（中間 128 段と最大 255 段の R/G/B）。</summary>
+        private static string Describe(RAMP ramp)
+        {
+            return $"[{ramp.Red[128]},{ramp.Green[128]},{ramp.Blue[128]}|{ramp.Red[255]},{ramp.Green[255]},{ramp.Blue[255]}]";
         }
     }
 }

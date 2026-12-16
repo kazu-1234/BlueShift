@@ -1,4 +1,4 @@
-// v1.5.0
+// v1.5.1
 
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -45,6 +45,8 @@ namespace App1
         /// <summary>コア（ガンマ）をトレイより先に初期化する（SPM 同型・ログオン直後の未適用を防ぐ）。</summary>
         protected override void OnStartCore()
         {
+            // 調査用の記録: 点滅とアプリの起動が重なっていないかを見分けるため、起動時刻を残す。
+            GammaDiagnosticLog.Write($"start args=\"{string.Join(' ', Environment.GetCommandLineArgs().Skip(1))}\"");
             RegisterGammaResetOnExit();
             EnsureGamma();
         }
@@ -55,6 +57,8 @@ namespace App1
             _gammaScheduleTimer.Stop();
             _gammaTransition.Stop();
             GammaController.ResetGamma();
+            GammaDiagnosticLog.Write("exit");
+            GammaDiagnosticLog.Flush();
         }
 
         private void WireAppStateGammaHooks()
@@ -287,6 +291,10 @@ namespace App1
         {
             // 遷移中の強制適用は目標値へ瞬時に飛んでしまうので、遷移の目標を合わせるだけにする。
             // 遷移は値が変わるフレームごとに SetDeviceGammaRamp し直すため、OS にガンマを戻されても次に値が変わるフレームで載る（遷移後は見張り処理が戻す）。
+            // 調査用の記録: どの理由（通常 / 強制適用）でどの色を目標にしたかを残す。
+            GammaDiagnosticLog.Write(
+                $"apply force={forceReapply} animating={_gammaTransition.IsAnimating} " +
+                $"intensity={settings.Intensity} kelvin={settings.ColorTemperatureKelvin}");
             if (forceReapply && !_gammaTransition.IsAnimating)
                 _gammaTransition.ForceApply(settings);
             else
@@ -295,8 +303,18 @@ namespace App1
 
         private static void RegisterGammaResetOnExit()
         {
-            AppDomain.CurrentDomain.ProcessExit += (_, _) => GammaController.ResetGamma();
-            AppDomain.CurrentDomain.UnhandledException += (_, _) => GammaController.ResetGamma();
+            AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+            {
+                GammaController.ResetGamma();
+                // ためている調査用の記録を、プロセスが終わる前に書き出す。
+                GammaDiagnosticLog.Flush();
+            };
+            AppDomain.CurrentDomain.UnhandledException += (_, _) =>
+            {
+                GammaController.ResetGamma();
+                // 異常終了でも、直前の調査用の記録を失わないよう書き出す。
+                GammaDiagnosticLog.Flush();
+            };
         }
     }
 }
