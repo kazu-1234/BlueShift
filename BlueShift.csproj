@@ -9,7 +9,7 @@
     <!-- SDK を丸ごとではなく、使う部品だけ参照する（下の PackageReference） -->
     <WinUiAppUseFullSdk>false</WinUiAppUseFullSdk>
     <ApplicationIcon>Assets\BlueShift.ico</ApplicationIcon>
-    <Version>1.5.3</Version>
+    <Version>1.5.4</Version>
   </PropertyGroup>
 
   <!-- Debug ビルド前に常駐プロセスを終了し、exe ロックによるビルド失敗を防ぐ -->

@@ -10,7 +10,7 @@ if not exist "%EXE%" (
     echo 探した場所: %SCRIPT_DIR%
     echo.
     echo この bat は exe と同じフォルダに置いて実行してください。
-    echo 例: bin\x64\Debug\net8.0-windows10.0.19041.0\ResetBlueShiftGamma.bat
+    echo 例: bin\x64\Debug\net10.0-windows10.0.19041.0\ResetBlueShiftGamma.bat
     echo.
     pause
     exit /b 1
